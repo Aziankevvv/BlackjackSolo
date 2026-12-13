@@ -214,43 +214,72 @@ end
 local function touchNumber(prompt, masked)
     local value = ""
     local width, height = term.getSize()
-    local firstKeyRow = height - 3
+    local keyHeight = height >= 16 and 2 or 1
+    local rowGap = height >= 16 and 1 or 0
+    local firstKeyRow = height - (4 * keyHeight + 3 * rowGap) + 1
+    local labels = {
+        {"1", "2", "3"},
+        {"4", "5", "6"},
+        {"7", "8", "9"},
+        {"DEL", "0", "OK"}
+    }
+
+    local function keyBounds(column, row)
+        local left = math.floor((column - 1) * width / 3) + 1
+        local right = math.floor(column * width / 3)
+        if column < 3 and right > left then right = right - 1 end
+        local top = firstKeyRow + (row - 1) * (keyHeight + rowGap)
+        return left, right, top, top + keyHeight - 1
+    end
+
+    local function center(text, row, color)
+        term.setTextColor(color or colors.white)
+        term.setCursorPos(math.max(1, math.floor((width - #text) / 2) + 1), row)
+        term.write(text)
+    end
 
     while true do
-        term.setBackgroundColor(colors.black)
+        term.setBackgroundColor(colors.green)
         term.setTextColor(colors.white)
         term.clear()
-        term.setCursorPos(1, 1)
-        print("=== BLACKJACK SOLO ===")
-        print(prompt)
-        term.setCursorPos(1, 4)
-        write("Input: ")
-        write(masked and string.rep("*", #value) or value)
+        center("BLACKJACK SOLO", 1, colors.yellow)
+        center(prompt, 3)
+        center(masked and (string.rep("*", #value) .. string.rep("-", 5 - #value))
+            or (#value > 0 and value or "-"), 5, colors.yellow)
 
-        local labels = {
-            {"1", "2", "3"},
-            {"4", "5", "6"},
-            {"7", "8", "9"},
-            {"DEL", "0", "OK"}
-        }
         for row = 1, 4 do
             for column = 1, 3 do
-                drawTouchCell(labels[row][column], column, firstKeyRow + row - 1)
+                local left, right, top, bottom = keyBounds(column, row)
+                local color = colors.gray
+                if row == 4 and column == 1 then color = colors.red end
+                if row == 4 and column == 3 then color = colors.lime end
+                term.setBackgroundColor(color)
+                for y = top, bottom do
+                    term.setCursorPos(left, y)
+                    term.write(string.rep(" ", right - left + 1))
+                end
+                local label = labels[row][column]
+                term.setTextColor(colors.white)
+                term.setCursorPos(left + math.floor((right - left + 1 - #label) / 2), top)
+                term.write(label)
             end
         end
 
         local event, side, x, y = os.pullEvent("monitor_touch")
-        if side == monitorSide and y >= firstKeyRow and y < firstKeyRow + 4 then
-            local column = math.min(3, math.floor((x - 1) * 3 / width) + 1)
-            local row = y - firstKeyRow + 1
-            if row <= 3 then
-                value = value .. labels[row][column]
-            elseif column == 1 then
-                value = string.sub(value, 1, #value - 1)
-            elseif column == 2 then
-                value = value .. "0"
-            else
-                return value
+        if side == monitorSide then
+            for row = 1, 4 do
+                for column = 1, 3 do
+                    local left, right, top, bottom = keyBounds(column, row)
+                    if x >= left and x <= right and y >= top and y <= bottom then
+                        if row == 4 and column == 1 then
+                            value = string.sub(value, 1, #value - 1)
+                        elseif row == 4 and column == 3 then
+                            return value
+                        elseif not masked or #value < 5 then
+                            value = value .. labels[row][column]
+                        end
+                    end
+                end
             end
         end
     end
