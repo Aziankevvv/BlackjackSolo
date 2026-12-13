@@ -4,6 +4,7 @@
 local bankAtm = "casino_1"
 local bankSide = "left"
 local bankServer = 6829
+local monitorSide = "top"
 local responseTimeout = 5
 
 local suits = {"S", "H", "D", "C"}
@@ -20,6 +21,12 @@ local sounds = {
     push = {"bell", {12, 12}}
 }
 local speaker = peripheral.find("speaker")
+local monitor = peripheral.wrap(monitorSide)
+
+if monitor then
+    monitor.setTextScale(0.5)
+    term.redirect(monitor)
+end
 
 local function playSound(name)
     local sound = sounds[name]
@@ -94,6 +101,120 @@ local function handText(hand, hideHoleCard)
     return table.concat(cards, " ")
 end
 
+local function drawTouchCell(label, column, row, background)
+    local width = term.getSize()
+    local left = math.floor((column - 1) * width / 3) + 1
+    local right = math.floor(column * width / 3)
+    local cellWidth = right - left + 1
+    local text = tostring(label)
+    local textX = left + math.max(0, math.floor((cellWidth - #text) / 2))
+
+    term.setBackgroundColor(background or colors.gray)
+    term.setTextColor(colors.white)
+    term.setCursorPos(left, row)
+    term.write(string.rep(" ", cellWidth))
+    term.setCursorPos(textX, row)
+    term.write(text)
+    term.setBackgroundColor(colors.black)
+end
+
+local function touchNumber(prompt, masked)
+    local value = ""
+    local width, height = term.getSize()
+    local firstKeyRow = height - 3
+
+    while true do
+        term.setBackgroundColor(colors.black)
+        term.setTextColor(colors.white)
+        term.clear()
+        term.setCursorPos(1, 1)
+        print("=== BLACKJACK SOLO ===")
+        print(prompt)
+        term.setCursorPos(1, 4)
+        write("Eingabe: ")
+        write(masked and string.rep("*", #value) or value)
+
+        local labels = {
+            {"1", "2", "3"},
+            {"4", "5", "6"},
+            {"7", "8", "9"},
+            {"DEL", "0", "OK"}
+        }
+        for row = 1, 4 do
+            for column = 1, 3 do
+                drawTouchCell(labels[row][column], column, firstKeyRow + row - 1)
+            end
+        end
+
+        local event, side, x, y = os.pullEvent("monitor_touch")
+        if side == monitorSide and y >= firstKeyRow and y < firstKeyRow + 4 then
+            local column = math.min(3, math.floor((x - 1) * 3 / width) + 1)
+            local row = y - firstKeyRow + 1
+            if row <= 3 then
+                value = value .. labels[row][column]
+            elseif column == 1 then
+                value = string.sub(value, 1, #value - 1)
+            elseif column == 2 then
+                value = value .. "0"
+            else
+                return value
+            end
+        end
+    end
+end
+
+local function readInput(prompt, masked)
+    if monitor then
+        return touchNumber(prompt, masked)
+    end
+    write(prompt .. " ")
+    return read(masked and "*" or nil)
+end
+
+local function chooseAction(canDouble)
+    if not monitor then
+        write("h = Karte, s = Halten")
+        if canDouble then write(", d = Verdoppeln") end
+        write("\nDeine Wahl: ")
+        return string.lower(read())
+    end
+
+    local _, height = term.getSize()
+    drawTouchCell("KARTE", 1, height, colors.gray)
+    drawTouchCell("HALTEN", 2, height, colors.green)
+    drawTouchCell(canDouble and "DOPPELN" or "--", 3, height, canDouble and colors.orange or colors.gray)
+    while true do
+        local event, side, x, y = os.pullEvent("monitor_touch")
+        if side == monitorSide and y == height then
+            local column = math.min(3, math.floor((x - 1) * 3 / term.getSize()) + 1)
+            if column == 1 then return "h" end
+            if column == 2 then return "s" end
+            if column == 3 and canDouble then return "d" end
+        end
+    end
+end
+
+local function waitForTouchOrEnter()
+    if not monitor then
+        print("\nTaste Enter für weiter.")
+        read()
+        return
+    end
+
+    local width, height = term.getSize()
+    term.setCursorPos(1, height)
+    term.setBackgroundColor(colors.green)
+    term.setTextColor(colors.white)
+    term.write(string.rep(" ", width))
+    term.setCursorPos(math.max(1, math.floor((width - 13) / 2)), height)
+    term.write("WEITER (TOUCH)")
+    term.setBackgroundColor(colors.black)
+    while true do
+        local event, side, x, y = os.pullEvent("monitor_touch")
+        if side == monitorSide and y == height then return end
+    end
+end
+
 local function showTable(playerHand, dealerHand, hideHoleCard, wager, balance)
     term.setBackgroundColor(colors.black)
     term.setTextColor(colors.white)
@@ -112,8 +233,7 @@ end
 
 local function readBet(balance)
     while true do
-        write("Einsatz (0 zum Beenden): ")
-        local amount = tonumber(read())
+        local amount = tonumber(readInput("Einsatz (0 zum Beenden):", false))
         if amount and amount == math.floor(amount) and amount >= 0 and amount <= balance then
             return amount
         end
@@ -156,10 +276,8 @@ local function playRound(account, pin, balance)
     local doubled = false
     while total(playerHand) < 21 do
         showTable(playerHand, dealerHand, true, wager, balance)
-        write("h = Karte, s = Halten")
-        if #playerHand == 2 and balance >= wager then write(", d = Verdoppeln") end
-        write("\nDeine Wahl: ")
-        local choice = string.lower(read())
+        local canDouble = #playerHand == 2 and balance >= wager
+        local choice = chooseAction(canDouble)
         if choice == "h" then
             draw(deck, playerHand)
         elseif choice == "s" then
@@ -219,8 +337,7 @@ local function playRound(account, pin, balance)
         end
     end
     if doubled then print("(Verdoppelt gespielt)") end
-    print("\nTaste Enter für weiter.")
-    read()
+    waitForTouchOrEnter()
     return true, balance
 end
 
@@ -234,8 +351,7 @@ while true do
     local account = waitForAccount()
     term.clear()
     print("Bankkonto: " .. tostring(account))
-    write("PIN (5 Ziffern): ")
-    local pin = read("*")
+    local pin = readInput("PIN (5 Ziffern):", true)
     if not string.match(pin, "^%d%d%d%d%d$") then
         print("Die PIN muss genau 5 Ziffern haben.")
         sleep(2)
