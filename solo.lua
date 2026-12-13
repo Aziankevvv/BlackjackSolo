@@ -211,7 +211,7 @@ local function drawTouchCell(label, column, row, background)
     term.setBackgroundColor(colors.black)
 end
 
-local function touchNumber(prompt, masked)
+local function touchNumber(prompt, masked, allowExit)
     local value = ""
     local width, height = term.getSize()
     local keyHeight = height >= 16 and 2 or 1
@@ -242,7 +242,22 @@ local function touchNumber(prompt, masked)
         term.setBackgroundColor(colors.green)
         term.setTextColor(colors.white)
         term.clear()
-        center("BLACKJACK SOLO", 1, colors.yellow)
+        if allowExit then
+            term.setTextColor(colors.yellow)
+            term.setCursorPos(1, 1)
+            term.write("BLACKJACK SOLO")
+            term.setBackgroundColor(colors.red)
+            term.setTextColor(colors.white)
+            for y = 1, 2 do
+                term.setCursorPos(width - 5, y)
+                term.write("      ")
+            end
+            term.setCursorPos(width - 4, 1)
+            term.write("EXIT")
+            term.setBackgroundColor(colors.green)
+        else
+            center("BLACKJACK SOLO", 1, colors.yellow)
+        end
         center(prompt, 3)
         center(masked and (string.rep("*", #value) .. string.rep("-", 5 - #value))
             or (#value > 0 and value or "-"), 5, colors.yellow)
@@ -267,6 +282,9 @@ local function touchNumber(prompt, masked)
 
         local event, side, x, y = os.pullEvent("monitor_touch")
         if side == monitorSide then
+            if allowExit and x >= width - 5 and y <= 2 then
+                return nil
+            end
             for row = 1, 4 do
                 for column = 1, 3 do
                     local left, right, top, bottom = keyBounds(column, row)
@@ -285,12 +303,14 @@ local function touchNumber(prompt, masked)
     end
 end
 
-local function readInput(prompt, masked)
+local function readInput(prompt, masked, allowExit)
     if monitor then
-        return touchNumber(prompt, masked)
+        return touchNumber(prompt, masked, allowExit)
     end
     write(prompt .. " ")
-    return read(masked and "*" or nil)
+    local value = read(masked and "*" or nil)
+    if allowExit and string.lower(value) == "exit" then return nil end
+    return value
 end
 
 local function chooseAction(canDouble)
@@ -384,11 +404,13 @@ end
 
 local function readBet(balance)
     while true do
-        local amount = tonumber(readInput("Bet (0 to exit):", false))
-        if amount and amount == math.floor(amount) and amount >= 0 and amount <= balance then
+        local input = readInput(monitor and "Enter your bet:" or "Enter your bet (or type exit):", false, true)
+        if input == nil then return nil end
+        local amount = tonumber(input)
+        if amount and amount == math.floor(amount) and amount > 0 and amount <= balance then
             return amount
         end
-        print("Enter a whole number from 0 to " .. tostring(balance) .. ".")
+        print("Enter a whole number from 1 to " .. tostring(balance) .. ".")
         sleep(2)
     end
 end
@@ -428,7 +450,7 @@ end
 
 local function playRound(account, pin, balance)
     local wager = readBet(balance)
-    if wager == 0 then return false, balance end
+    if wager == nil then return false, balance end
 
     local success, result = withdraw(account, wager, pin)
     if not success then
