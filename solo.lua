@@ -7,7 +7,7 @@ local bankServer = 6829
 local monitorSide = "top"
 local responseTimeout = 5
 
-local suits = {"S", "H", "D", "C"}
+local suits = {"\3", "\4", "\5", "\6"}
 local ranks = {
     {"A", 1}, {"2", 2}, {"3", 3}, {"4", 4}, {"5", 5}, {"6", 6},
     {"7", 7}, {"8", 8}, {"9", 9}, {"10", 10}, {"J", 10},
@@ -51,6 +51,17 @@ else
     print("Kein Monitor erkannt. Erwartet: Monitor oben oder ein erreichbares Monitor-Peripheral.")
     print("Erkannte Peripherals: " .. table.concat(peripheral.getNames(), ", "))
 end
+
+local function loadCardImage(name)
+    local paths = {"/blackjackMP/" .. name, "/" .. name}
+    for _, path in ipairs(paths) do
+        if fs.exists(path) then return paintutils.loadImage(path) end
+    end
+    return nil
+end
+
+local cardImage = loadCardImage("card.nfp")
+local cardBackImage = loadCardImage("cardBack.nfp")
 
 local function playSound(name)
     local sound = sounds[name]
@@ -123,6 +134,64 @@ local function handText(hand, hideHoleCard)
         end
     end
     return table.concat(cards, " ")
+end
+
+local function drawCard(x, y, card, hidden)
+    if hidden then
+        if cardBackImage then paintutils.drawImage(cardBackImage, x, y) end
+        return
+    end
+    if not cardImage then return end
+
+    paintutils.drawImage(cardImage, x, y)
+    local blackSuit = card.suit == "\5" or card.suit == "\6"
+    term.setBackgroundColor(colors.white)
+    term.setTextColor(blackSuit and colors.black or colors.red)
+    term.setCursorPos(x + 1, y + 1)
+    term.write(card.rank)
+    term.setCursorPos(x + 3, y + 3)
+    term.write(card.suit)
+    term.setCursorPos(x + (card.rank == "10" and 4 or 5), y + 5)
+    term.write(card.rank)
+    term.setBackgroundColor(colors.green)
+    term.setTextColor(colors.white)
+end
+
+local function drawSmallCard(x, y, card, hidden, visibleWidth)
+    local cardColor = hidden and colors.purple or colors.white
+    local blackSuit = card.suit == "\5" or card.suit == "\6"
+    term.setBackgroundColor(cardColor)
+    term.setTextColor(hidden and colors.white or (blackSuit and colors.black or colors.red))
+    for row = 0, 4 do
+        term.setCursorPos(x, y + row)
+        term.write(string.rep(" ", visibleWidth))
+    end
+    term.setCursorPos(x, y)
+    term.write(hidden and "?" or card.rank)
+    if visibleWidth >= 3 then
+        term.setCursorPos(x + 1, y + 2)
+        term.write(hidden and "?" or card.suit)
+    end
+    term.setBackgroundColor(colors.green)
+    term.setTextColor(colors.white)
+end
+
+local function drawHand(hand, y, hideHoleCard, compact)
+    local width = term.getSize()
+    local count = #hand
+    if count == 0 then return end
+    local cardWidth = compact and 5 or 7
+    local step = count == 1 and cardWidth + 1 or math.min(cardWidth + 1, math.floor((width - cardWidth) / (count - 1)))
+    step = math.max(1, step)
+    local firstX = math.max(1, math.floor((width - ((count - 1) * step + cardWidth)) / 2) + 1)
+    for i, card in ipairs(hand) do
+        local hidden = hideHoleCard and i == 2
+        if compact then
+            drawSmallCard(firstX + (i - 1) * step, y, card, hidden, i == count and cardWidth or math.min(step, cardWidth))
+        else
+            drawCard(firstX + (i - 1) * step, y, card, hidden)
+        end
+    end
 end
 
 local function drawTouchCell(label, column, row, background)
@@ -240,19 +309,48 @@ local function waitForTouchOrEnter()
 end
 
 local function showTable(playerHand, dealerHand, hideHoleCard, wager, balance)
-    term.setBackgroundColor(colors.black)
+    term.setBackgroundColor(colors.green)
     term.setTextColor(colors.white)
     term.clear()
-    term.setCursorPos(1, 1)
-    print("=== BLACKJACK SOLO ===")
-    print("Konto: " .. tostring(balance) .. "   Einsatz: " .. tostring(wager))
-    print("")
-    print("Dealer: " .. handText(dealerHand, hideHoleCard))
-    if not hideHoleCard then print("Punkte: " .. total(dealerHand)) end
-    print("")
-    print("Du:     " .. handText(playerHand, false))
-    print("Punkte: " .. total(playerHand))
-    print("")
+    local width, height = term.getSize()
+    local function centered(text, row)
+        if row > height then return end
+        term.setCursorPos(math.max(1, math.floor((width - #text) / 2) + 1), row)
+        term.write(text)
+    end
+
+    centered("BLACKJACK SOLO", 1)
+    centered("Konto: " .. tostring(balance) .. "   Einsatz: " .. tostring(wager), 2)
+
+    if cardImage and cardBackImage and height >= 27 then
+        centered("DEALER", 4)
+        drawHand(dealerHand, 5, hideHoleCard)
+        if not hideHoleCard then centered("Punkte: " .. total(dealerHand), 13) end
+        centered("DEINE KARTEN", 15)
+        drawHand(playerHand, 16, false)
+        centered("Punkte: " .. total(playerHand), math.min(24, height - 2))
+    elseif width >= 19 and height >= 18 then
+        centered("DEALER" .. (hideHoleCard and "" or "  " .. total(dealerHand)), 3)
+        drawHand(dealerHand, 4, hideHoleCard, true)
+        centered("DEINE KARTEN  " .. total(playerHand), 10)
+        drawHand(playerHand, 11, false, true)
+    else
+        centered("DEALER: " .. handText(dealerHand, hideHoleCard), 5)
+        if not hideHoleCard then centered("Dealer-Punkte: " .. total(dealerHand), 6) end
+        centered("DEINE KARTEN: " .. handText(playerHand, false), 9)
+        centered("Deine Punkte: " .. total(playerHand), 10)
+    end
+end
+
+local function showMessage(message, row)
+    local width, height = term.getSize()
+    row = math.min(row or (height - 2), height - 1)
+    term.setBackgroundColor(colors.green)
+    term.setTextColor(colors.white)
+    term.setCursorPos(1, row)
+    term.write(string.rep(" ", width))
+    term.setCursorPos(math.max(1, math.floor((width - #message) / 2) + 1), row)
+    term.write(message)
 end
 
 local function readBet(balance)
@@ -297,7 +395,6 @@ local function playRound(account, pin, balance)
     draw(deck, playerHand)
     draw(deck, dealerHand)
 
-    local doubled = false
     while total(playerHand) < 21 do
         showTable(playerHand, dealerHand, true, wager, balance)
         local canDouble = #playerHand == 2 and balance >= wager
@@ -311,7 +408,6 @@ local function playRound(account, pin, balance)
             if doubleOK then
                 balance = balance - wager
                 wager = wager * 2
-                doubled = true
                 draw(deck, playerHand)
                 break
             else
@@ -341,13 +437,13 @@ local function playRound(account, pin, balance)
 
     showTable(playerHand, dealerHand, false, wager, balance)
     if outcome == "bust" then
-        print("Bust! Du hast den Einsatz verloren.")
+        showMessage("Bust! Einsatz verloren.", 1)
     elseif outcome == "win" then
-        print("Gewonnen! Auszahlung: " .. tostring(payout))
+        showMessage("Gewonnen! Auszahlung: " .. tostring(payout), 1)
     elseif outcome == "push" then
-        print("Push! Dein Einsatz wird zurückgegeben.")
+        showMessage("Push! Einsatz zurueck.", 1)
     else
-        print("Verloren. Der Dealer gewinnt.")
+        showMessage("Verloren. Dealer gewinnt.", 1)
     end
     playSound(outcome)
 
@@ -355,12 +451,11 @@ local function playRound(account, pin, balance)
         local paid, depositResult = deposit(account, payout, pin)
         if paid then
             balance = balance + payout
-            print("Auszahlung gebucht. Kontostand: " .. tostring(balance))
+            showMessage("Gebucht. Konto: " .. tostring(balance), 2)
         else
-            print("Auszahlung fehlgeschlagen: " .. tostring(depositResult))
+            showMessage("Fehler: " .. tostring(depositResult), 2)
         end
     end
-    if doubled then print("(Verdoppelt gespielt)") end
     waitForTouchOrEnter()
     return true, balance
 end
