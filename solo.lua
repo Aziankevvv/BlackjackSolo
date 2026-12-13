@@ -23,9 +23,33 @@ local sounds = {
 local speaker = peripheral.find("speaker")
 local monitor = peripheral.wrap(monitorSide)
 
+if not monitor or type(monitor.setTextScale) ~= "function" then
+    monitor = nil
+    for _, name in ipairs(peripheral.getNames()) do
+        if peripheral.getType(name) == "monitor" then
+            monitor = peripheral.wrap(name)
+            monitorSide = name
+            break
+        end
+    end
+end
+
 if monitor then
     monitor.setTextScale(0.5)
+    monitor.setBackgroundColor(colors.black)
+    monitor.setTextColor(colors.white)
+    monitor.clear()
+    monitor.setCursorPos(1, 1)
+    monitor.write("BLACKJACK SOLO - TOUCH")
     term.redirect(monitor)
+    term.setBackgroundColor(colors.black)
+    term.setTextColor(colors.white)
+    term.clear()
+    term.setCursorPos(1, 1)
+    term.write("BLACKJACK SOLO - TOUCH")
+else
+    print("Kein Monitor erkannt. Erwartet: Monitor oben oder ein erreichbares Monitor-Peripheral.")
+    print("Erkannte Peripherals: " .. table.concat(peripheral.getNames(), ", "))
 end
 
 local function playSound(name)
