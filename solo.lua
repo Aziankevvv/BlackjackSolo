@@ -48,8 +48,8 @@ if monitor then
     term.setCursorPos(1, 1)
     term.write("BLACKJACK SOLO - TOUCH")
 else
-    print("Kein Monitor erkannt. Erwartet: Monitor oben oder ein erreichbares Monitor-Peripheral.")
-    print("Erkannte Peripherals: " .. table.concat(peripheral.getNames(), ", "))
+    print("No monitor detected. Connect one above or via a wired modem.")
+    print("Connected peripherals: " .. table.concat(peripheral.getNames(), ", "))
 end
 
 local function loadCardImage(name)
@@ -76,7 +76,7 @@ local function bankRequest(message, expected)
     rednet.send(bankServer, message, "banking")
     local sender, response = rednet.receive("banking", responseTimeout)
     if sender ~= bankServer or type(response) ~= "table" or response[1] ~= expected then
-        return false, "Keine Antwort vom Bankserver."
+        return false, "No response from bank server."
     end
     return response[2], response[3]
 end
@@ -224,7 +224,7 @@ local function touchNumber(prompt, masked)
         print("=== BLACKJACK SOLO ===")
         print(prompt)
         term.setCursorPos(1, 4)
-        write("Eingabe: ")
+        write("Input: ")
         write(masked and string.rep("*", #value) or value)
 
         local labels = {
@@ -266,16 +266,16 @@ end
 
 local function chooseAction(canDouble)
     if not monitor then
-        write("h = Karte, s = Halten")
-        if canDouble then write(", d = Verdoppeln") end
-        write("\nDeine Wahl: ")
+        write("h = Hit, s = Stand")
+        if canDouble then write(", d = Double") end
+        write("\nYour choice: ")
         return string.lower(read())
     end
 
     local _, height = term.getSize()
-    drawTouchCell("KARTE", 1, height, colors.gray)
-    drawTouchCell("HALTEN", 2, height, colors.green)
-    drawTouchCell(canDouble and "DOPPELN" or "--", 3, height, canDouble and colors.orange or colors.gray)
+    drawTouchCell("HIT", 1, height, colors.gray)
+    drawTouchCell("STAND", 2, height, colors.green)
+    drawTouchCell(canDouble and "DOUBLE" or "--", 3, height, canDouble and colors.orange or colors.gray)
     while true do
         local event, side, x, y = os.pullEvent("monitor_touch")
         if side == monitorSide and y == height then
@@ -289,7 +289,7 @@ end
 
 local function waitForTouchOrEnter()
     if not monitor then
-        print("\nTaste Enter für weiter.")
+        print("\nPress Enter to continue.")
         read()
         return
     end
@@ -299,8 +299,8 @@ local function waitForTouchOrEnter()
     term.setBackgroundColor(colors.green)
     term.setTextColor(colors.white)
     term.write(string.rep(" ", width))
-    term.setCursorPos(math.max(1, math.floor((width - 13) / 2)), height)
-    term.write("WEITER (TOUCH)")
+    term.setCursorPos(math.max(1, math.floor((width - 17) / 2) + 1), height)
+    term.write("TOUCH TO CONTINUE")
     term.setBackgroundColor(colors.black)
     while true do
         local event, side, x, y = os.pullEvent("monitor_touch")
@@ -320,25 +320,25 @@ local function showTable(playerHand, dealerHand, hideHoleCard, wager, balance)
     end
 
     centered("BLACKJACK SOLO", 1)
-    centered("Konto: " .. tostring(balance) .. "   Einsatz: " .. tostring(wager), 2)
+    centered("Balance: " .. tostring(balance) .. "  Bet: " .. tostring(wager), 2)
 
     if cardImage and cardBackImage and height >= 27 then
         centered("DEALER", 4)
         drawHand(dealerHand, 5, hideHoleCard)
-        if not hideHoleCard then centered("Punkte: " .. total(dealerHand), 13) end
-        centered("DEINE KARTEN", 15)
+        if not hideHoleCard then centered("Total: " .. total(dealerHand), 13) end
+        centered("YOUR HAND", 15)
         drawHand(playerHand, 16, false)
-        centered("Punkte: " .. total(playerHand), math.min(24, height - 2))
+        centered("Total: " .. total(playerHand), math.min(24, height - 2))
     elseif width >= 19 and height >= 18 then
         centered("DEALER" .. (hideHoleCard and "" or "  " .. total(dealerHand)), 3)
         drawHand(dealerHand, 4, hideHoleCard, true)
-        centered("DEINE KARTEN  " .. total(playerHand), 10)
+        centered("YOUR HAND  " .. total(playerHand), 10)
         drawHand(playerHand, 11, false, true)
     else
         centered("DEALER: " .. handText(dealerHand, hideHoleCard), 5)
-        if not hideHoleCard then centered("Dealer-Punkte: " .. total(dealerHand), 6) end
-        centered("DEINE KARTEN: " .. handText(playerHand, false), 9)
-        centered("Deine Punkte: " .. total(playerHand), 10)
+        if not hideHoleCard then centered("Dealer total: " .. total(dealerHand), 6) end
+        centered("YOUR HAND: " .. handText(playerHand, false), 9)
+        centered("Your total: " .. total(playerHand), 10)
     end
 end
 
@@ -355,24 +355,45 @@ end
 
 local function readBet(balance)
     while true do
-        local amount = tonumber(readInput("Einsatz (0 zum Beenden):", false))
+        local amount = tonumber(readInput("Bet (0 to exit):", false))
         if amount and amount == math.floor(amount) and amount >= 0 and amount <= balance then
             return amount
         end
-        print("Bitte einen ganzen Betrag zwischen 0 und " .. tostring(balance) .. " eingeben.")
+        print("Enter a whole number from 0 to " .. tostring(balance) .. ".")
+        sleep(2)
     end
 end
 
 local function waitForAccount()
+    term.setBackgroundColor(colors.green)
+    term.setTextColor(colors.white)
     term.clear()
-    print("=== BLACKJACK SOLO ===")
-    print("Lege deine Bank-Floppy ein, um zu starten.")
+    local width, height = term.getSize()
+    local function centered(text, row, color)
+        if row > height then return end
+        term.setTextColor(color or colors.white)
+        term.setCursorPos(math.max(1, math.floor((width - #text) / 2) + 1), row)
+        term.write(text)
+    end
+
+    centered("*  BLACKJACK  *", 2, colors.yellow)
+    centered("SOLO TABLE", 4)
+    if width >= 19 and height >= 16 then
+        local center = math.floor(width / 2)
+        drawSmallCard(center - 6, 6, {rank = "A", suit = "\5"}, false, 5)
+        drawSmallCard(center + 1, 6, {rank = "K", suit = "\3"}, false, 5)
+        centered("INSERT BANK CARD", 12, colors.yellow)
+        centered("to join the table", 14)
+        centered("Made by Aziankevvv", height - 1, colors.lightGray)
+    else
+        centered("Insert bank card", 6, colors.yellow)
+    end
     while true do
         local event, side = os.pullEvent("disk")
         local account = disk.getID(side)
         disk.eject(side)
         if account then return account end
-        print("Diese Floppy hat keine Bankkonto-ID. Bitte eine andere einlegen.")
+        centered("Invalid card. Try another.", math.min(16, height), colors.red)
     end
 end
 
@@ -382,7 +403,7 @@ local function playRound(account, pin, balance)
 
     local success, result = withdraw(account, wager, pin)
     if not success then
-        print("Einsatz konnte nicht abgebucht werden: " .. tostring(result))
+        print("Bet withdrawal failed: " .. tostring(result))
         sleep(2)
         return true, balance
     end
@@ -411,11 +432,11 @@ local function playRound(account, pin, balance)
                 draw(deck, playerHand)
                 break
             else
-                print("Verdoppeln nicht möglich: " .. tostring(doubleResult))
+                print("Double failed: " .. tostring(doubleResult))
                 sleep(2)
             end
         else
-            print("Bitte h, s oder d eingeben.")
+            print("Please enter h, s or d.")
             sleep(1)
         end
     end
@@ -437,13 +458,13 @@ local function playRound(account, pin, balance)
 
     showTable(playerHand, dealerHand, false, wager, balance)
     if outcome == "bust" then
-        showMessage("Bust! Einsatz verloren.", 1)
+        showMessage("BUST! Bet lost.", 1)
     elseif outcome == "win" then
-        showMessage("Gewonnen! Auszahlung: " .. tostring(payout), 1)
+        showMessage("YOU WIN! Payout: " .. tostring(payout), 1)
     elseif outcome == "push" then
-        showMessage("Push! Einsatz zurueck.", 1)
+        showMessage("PUSH! Bet returned.", 1)
     else
-        showMessage("Verloren. Dealer gewinnt.", 1)
+        showMessage("YOU LOSE. Dealer wins.", 1)
     end
     playSound(outcome)
 
@@ -451,9 +472,9 @@ local function playRound(account, pin, balance)
         local paid, depositResult = deposit(account, payout, pin)
         if paid then
             balance = balance + payout
-            showMessage("Gebucht. Konto: " .. tostring(balance), 2)
+            showMessage("Paid. Balance: " .. tostring(balance), 2)
         else
-            showMessage("Fehler: " .. tostring(depositResult), 2)
+            showMessage("Error: " .. tostring(depositResult), 2)
         end
     end
     waitForTouchOrEnter()
@@ -461,7 +482,7 @@ local function playRound(account, pin, balance)
 end
 
 if not peripheral.find("modem") then
-    error("Für die Verbindung zum Bankserver wird ein Modem benötigt.")
+    error("A modem is required to connect to the bank server.")
 end
 rednet.open(bankSide)
 math.randomseed(os.epoch("utc"))
@@ -469,10 +490,10 @@ math.randomseed(os.epoch("utc"))
 while true do
     local account = waitForAccount()
     term.clear()
-    print("Bankkonto: " .. tostring(account))
-    local pin = readInput("PIN (5 Ziffern):", true)
+    print("Bank account: " .. tostring(account))
+    local pin = readInput("PIN (5 digits):", true)
     if not string.match(pin, "^%d%d%d%d%d$") then
-        print("Die PIN muss genau 5 Ziffern haben.")
+        print("The PIN must be exactly 5 digits.")
         sleep(2)
     else
         local success, balance = getBalance(account, pin)
@@ -484,7 +505,7 @@ while true do
                 keepPlaying = continueGame and balance > 0
             end
         else
-            print("Bankkonto nicht erreichbar: " .. tostring(balance))
+            print("Bank account unavailable: " .. tostring(balance))
             sleep(2)
         end
     end
