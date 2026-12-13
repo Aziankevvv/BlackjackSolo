@@ -433,15 +433,15 @@ local function showMessage(message, row)
     term.write(message)
 end
 
-local function readBet(balance)
+local function readBet()
     while true do
         local input = readInput(monitor and "Enter your bet:" or "Enter your bet (or type exit):", false, true)
         if input == nil then return nil end
         local amount = tonumber(input)
-        if amount and amount == math.floor(amount) and amount > 0 and amount <= balance then
+        if amount and amount > 0 and amount < math.huge and amount == math.floor(amount) then
             return amount
         end
-        print("Enter a whole number from 1 to " .. tostring(balance) .. ".")
+        print("Enter a positive whole number.")
         sleep(2)
     end
 end
@@ -486,7 +486,7 @@ local function waitForAccount()
 end
 
 local function playRound(account, pin, balance)
-    local wager = readBet(balance)
+    local wager = readBet()
     if wager == nil then return false, balance end
 
     local success, result = withdraw(account, wager, pin)
@@ -536,7 +536,7 @@ local function playRound(account, pin, balance)
         while total(dealerHand) < 17 do draw(deck, dealerHand) end
         if total(dealerHand) > 21 or total(playerHand) > total(dealerHand) then
             outcome = "win"
-            payout = wager + math.floor(wager * 0.95)
+            payout = wager * 2
         elseif total(playerHand) == total(dealerHand) then
             outcome, payout = "push", wager
         else
