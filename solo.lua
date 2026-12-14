@@ -52,7 +52,6 @@ local ranks = {
 local sounds = {
     bust = {"basedrum", {12, 8}},
     win = {"pling", {16, 20}},
-    allin_win = {"pling", {12, 16, 19, 24, 19, 24, 21, 24, 19, 24}},
     lose = {"bass", {8, 5}},
     push = {"bell", {12, 12}}
 }
@@ -306,14 +305,12 @@ local function drawTouchCell(label, column, row, background)
     term.setBackgroundColor(colors.black)
 end
 
-local function touchNumber(prompt, masked, allowExit, allInAmount)
+local function touchNumber(prompt, masked, allowExit, roundsLeft)
     local value = ""
     local width, height = term.getSize()
     local keyHeight = height >= 16 and 2 or 1
     local rowGap = height >= 19 and 1 or 0
     local firstKeyRow = height - (4 * keyHeight + 3 * rowGap) + 1
-    local allInLeft = math.max(1, math.floor((width - 10) / 2) + 1)
-    local allInRight = math.min(width, allInLeft + 9)
     local labels = {
         {"1", "2", "3"},
         {"4", "5", "6"},
@@ -358,18 +355,8 @@ local function touchNumber(prompt, masked, allowExit, allInAmount)
         center(prompt, 3)
         center(masked and (string.rep("*", #value) .. string.rep("-", 5 - #value))
             or (#value > 0 and value or "-"), 5, colors.yellow)
-        if allInAmount and allInAmount > 0 and firstKeyRow > 7 then
-            center("ALL IN: 15% bonus chance", 4, colors.white)
-            center("Dealer may draw to win", 6, colors.white)
-            term.setBackgroundColor(colors.orange)
-            term.setTextColor(colors.white)
-            term.setCursorPos(allInLeft, 7)
-            term.write(string.rep(" ", allInRight - allInLeft + 1))
-            term.setCursorPos(allInLeft + 2, 7)
-            term.write("ALL IN")
-            term.setBackgroundColor(colors.green)
-        elseif allowExit and firstKeyRow > 7 then
-            center("ALL IN unavailable > $5000", 6, colors.white)
+        if roundsLeft ~= nil then
+            center("Games left: " .. tostring(roundsLeft), 6, colors.white)
         end
 
         for row = 1, 4 do
@@ -395,10 +382,6 @@ local function touchNumber(prompt, masked, allowExit, allInAmount)
             if allowExit and x >= width - 5 and y <= 2 then
                 return nil
             end
-            if allInAmount and allInAmount > 0 and firstKeyRow > 7
-                and y == 7 and x >= allInLeft and x <= allInRight then
-                value = tostring(allInAmount)
-            end
             for row = 1, 4 do
                 for column = 1, 3 do
                     local left, right, top, bottom = keyBounds(column, row)
@@ -417,16 +400,13 @@ local function touchNumber(prompt, masked, allowExit, allInAmount)
     end
 end
 
-local function readInput(prompt, masked, allowExit, allInAmount)
+local function readInput(prompt, masked, allowExit, roundsLeft)
     if monitor then
-        return touchNumber(prompt, masked, allowExit, allInAmount)
+        return touchNumber(prompt, masked, allowExit, roundsLeft)
     end
     write(prompt .. " ")
     local value = read(masked and "*" or nil)
     if allowExit and string.lower(value) == "exit" then return nil end
-    if allInAmount and allInAmount > 0 and string.lower(value) == "allin" then
-        return tostring(allInAmount)
-    end
     return value
 end
 
@@ -519,13 +499,14 @@ local function showMessage(message, row)
     term.write(message)
 end
 
-local function readBet(balance)
+local function readBet(balance, account)
     while true do
+        local entry = accountLimits[tostring(account)]
+        local roundsLeft = math.max(0, roundsBeforeCooldown - (entry and entry.rounds or 0))
         if not monitor then
-            print("ALL IN: dealer may draw a winning card (15%).")
+            print("Games left before cooldown: " .. roundsLeft)
         end
-        local allInAmount = balance <= maxBet and balance or nil
-        local input = readInput(monitor and "MAX BET: $5000" or "Max bet $5000 (or type allin / exit):", false, true, allInAmount)
+        local input = readInput(monitor and "MAX BET: $5000" or "Max bet $5000 (or type exit):", false, true, roundsLeft)
         if input == nil then return nil end
         local amount = tonumber(input)
         if amount and amount > 0 and amount <= maxBet
@@ -624,9 +605,8 @@ end
 
 local function playRound(account, pin, balance)
     if cooldownRemaining(account) > 0 then return false, balance end
-    local wager = readBet(balance)
+    local wager = readBet(balance, account)
     if wager == nil then return false, balance end
-    local isAllIn = wager == balance
 
     local previousLimit = reserveRound(account)
     local success, result = withdraw(account, wager, pin)
@@ -675,24 +655,6 @@ local function playRound(account, pin, balance)
         outcome, payout = "bust", 0
     else
         while total(dealerHand) < 17 do draw(deck, dealerHand) end
-        -- All-in rule shown on the bet screen: on 15% of otherwise winning
-        -- hands, the dealer may draw one remaining card that beats the player.
-        if isAllIn and total(dealerHand) <= 21 and total(dealerHand) < total(playerHand)
-            and math.random(100) <= 15 then
-            local winningCards = {}
-            for index, card in ipairs(deck) do
-                dealerHand[#dealerHand + 1] = card
-                local dealerTotal = total(dealerHand)
-                dealerHand[#dealerHand] = nil
-                if dealerTotal <= 21 and dealerTotal > total(playerHand) then
-                    winningCards[#winningCards + 1] = index
-                end
-            end
-            if #winningCards > 0 then
-                local index = winningCards[math.random(#winningCards)]
-                dealerHand[#dealerHand + 1] = table.remove(deck, index)
-            end
-        end
         if total(dealerHand) > 21 or total(playerHand) > total(dealerHand) then
             outcome = "win"
             payout = wager * 2
@@ -713,7 +675,7 @@ local function playRound(account, pin, balance)
     else
         showMessage("YOU LOSE. Dealer wins.", 1)
     end
-    playSound(outcome == "win" and isAllIn and "allin_win" or outcome)
+    playSound(outcome)
 
     if payout > 0 then
         local paid, depositResult = deposit(account, payout, pin)
