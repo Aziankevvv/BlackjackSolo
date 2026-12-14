@@ -119,12 +119,22 @@ local function saveLimits()
     file.close()
 end
 
+local function registerAccount(account)
+    local key = tostring(account)
+    if not accountLimits[key] then
+        accountLimits[key] = {rounds = 0, totalRounds = 0}
+        saveLimits()
+    end
+end
+
 local function cooldownRemaining(account)
     local entry = accountLimits[tostring(account)]
     if not entry or not entry.untilTime then return 0 end
     local remaining = math.ceil((entry.untilTime - os.epoch("utc")) / 1000)
     if remaining <= 0 then
-        accountLimits[tostring(account)] = nil
+        entry.totalRounds = entry.totalRounds or entry.rounds or 0
+        entry.rounds = 0
+        entry.untilTime = nil
         saveLimits()
         return 0
     end
@@ -134,9 +144,10 @@ end
 local function reserveRound(account)
     local key = tostring(account)
     local old = accountLimits[key]
-    local previous = old and {rounds = old.rounds, untilTime = old.untilTime} or nil
+    local previous = old and {rounds = old.rounds, untilTime = old.untilTime, totalRounds = old.totalRounds} or nil
     local rounds = (old and old.rounds or 0) + 1
-    accountLimits[key] = {rounds = rounds}
+    local totalRounds = (old and (old.totalRounds or old.rounds) or 0) + 1
+    accountLimits[key] = {rounds = rounds, totalRounds = totalRounds}
     if rounds >= roundsBeforeCooldown then
         accountLimits[key].untilTime = os.epoch("utc") + cooldownMillis
     end
@@ -305,7 +316,7 @@ local function drawTouchCell(label, column, row, background)
     term.setBackgroundColor(colors.black)
 end
 
-local function touchNumber(prompt, masked, allowExit, roundsLeft)
+local function touchNumber(prompt, masked, allowExit, progress)
     local value = ""
     local width, height = term.getSize()
     local keyHeight = height >= 16 and 2 or 1
@@ -355,8 +366,12 @@ local function touchNumber(prompt, masked, allowExit, roundsLeft)
         center(prompt, 3)
         center(masked and (string.rep("*", #value) .. string.rep("-", 5 - #value))
             or (#value > 0 and value or "-"), 5, colors.yellow)
-        if roundsLeft ~= nil then
-            center("Games left: " .. tostring(roundsLeft), 6, colors.white)
+        if progress then
+            center("Card ID: " .. tostring(progress.card), 4, colors.white)
+            center("Games left: " .. tostring(progress.left), 6, colors.white)
+            if firstKeyRow > 7 then
+                center("Played: " .. tostring(progress.played), 7, colors.white)
+            end
         end
 
         for row = 1, 4 do
@@ -400,9 +415,9 @@ local function touchNumber(prompt, masked, allowExit, roundsLeft)
     end
 end
 
-local function readInput(prompt, masked, allowExit, roundsLeft)
+local function readInput(prompt, masked, allowExit, progress)
     if monitor then
-        return touchNumber(prompt, masked, allowExit, roundsLeft)
+        return touchNumber(prompt, masked, allowExit, progress)
     end
     write(prompt .. " ")
     local value = read(masked and "*" or nil)
@@ -503,10 +518,13 @@ local function readBet(balance, account)
     while true do
         local entry = accountLimits[tostring(account)]
         local roundsLeft = math.max(0, roundsBeforeCooldown - (entry and entry.rounds or 0))
+        local played = entry and (entry.totalRounds or entry.rounds) or 0
         if not monitor then
+            print("Card ID: " .. tostring(account) .. "  Games played: " .. played)
             print("Games left before cooldown: " .. roundsLeft)
         end
-        local input = readInput(monitor and "MAX BET: $5000" or "Max bet $5000 (or type exit):", false, true, roundsLeft)
+        local progress = {card = account, played = played, left = roundsLeft}
+        local input = readInput(monitor and "MAX BET: $5000" or "Max bet $5000 (or type exit):", false, true, progress)
         if input == nil then return nil end
         local amount = tonumber(input)
         if amount and amount > 0 and amount <= maxBet
@@ -553,7 +571,10 @@ local function waitForAccount()
         elseif event == "disk" then
             local account = disk.getID(side)
             disk.eject(side)
-            if account then return account end
+            if account then
+                registerAccount(account)
+                return account
+            end
             centered("Invalid card. Try another.", math.min(16, height), colors.red)
         end
     end
@@ -596,6 +617,7 @@ local function waitForCooldown(account)
             local otherAccount = disk.getID(side)
             disk.eject(side)
             if otherAccount then
+                registerAccount(otherAccount)
                 account = otherAccount
                 shown = nil
             end
