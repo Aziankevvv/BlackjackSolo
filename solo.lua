@@ -9,8 +9,13 @@ local responseTimeout = 5
 local adminPassword = "Filipp"
 local maxBet = 5000
 local roundsBeforeCooldown = 20
-local cooldownMillis = 20 * 60 * 1000
-local limitsFile = "/blackjack_solo_limits.dat"
+local launchArgs = {...}
+local limitsRole = launchArgs[1] or "client"
+if limitsRole ~= "host" and limitsRole ~= "client" then
+    error("Use: solo host  or  solo client")
+end
+local createLimits = dofile("/solo-limits.lua")
+local limits = createLimits(limitsRole == "host")
 
 -- Handle Ctrl+T while keeping normal event filters intact.
 local originalPullEvent = os.pullEvent
@@ -98,74 +103,43 @@ end
 local cardImage = loadCardImage("card.nfp")
 local cardBackImage = loadCardImage("cardBack.nfp")
 
--- Store limits on this computer under the bank floppy ID, not on the card.
-local accountLimits = {}
-if fs.exists(limitsFile) then
-    local file = fs.open(limitsFile, "r")
-    if not file then error("Cannot read the solo cooldown file.") end
-    local saved = file.readAll()
-    file.close()
-    local ok, data = pcall(textutils.unserialize, saved)
-    if not ok or type(data) ~= "table" then
-        error("Cannot read the solo cooldown data. Check " .. limitsFile)
+local function callLimits(request)
+    while true do
+        local response = limits.call(request)
+        if response and (response.ok or response.blocked) then return response end
+        term.setBackgroundColor(colors.green)
+        term.setTextColor(colors.white)
+        term.clear()
+        term.setCursorPos(1, 2)
+        print("Shared limits unavailable.")
+        print("Waiting for host...")
+        sleep(2)
     end
-    accountLimits = data
 end
 
-local function saveLimits()
-    local file = fs.open(limitsFile, "w")
-    if not file then error("Cannot save the solo cooldown data.") end
-    file.write(textutils.serialize(accountLimits))
-    file.close()
+local function getLimitStatus(account)
+    return callLimits(limits.newRequest("status", account))
 end
 
 local function registerAccount(account)
-    local key = tostring(account)
-    if not accountLimits[key] then
-        accountLimits[key] = {rounds = 0, totalRounds = 0}
-        saveLimits()
-    end
+    getLimitStatus(account)
 end
 
 local function cooldownRemaining(account)
-    local entry = accountLimits[tostring(account)]
-    if not entry or not entry.untilTime then return 0 end
-    local remaining = math.ceil((entry.untilTime - os.epoch("utc")) / 1000)
-    if remaining <= 0 then
-        entry.totalRounds = entry.totalRounds or entry.rounds or 0
-        entry.rounds = 0
-        entry.untilTime = nil
-        saveLimits()
-        return 0
-    end
-    return remaining
+    return getLimitStatus(account).remaining
 end
 
 local function reserveRound(account)
-    local key = tostring(account)
-    local old = accountLimits[key]
-    local previous = old and {rounds = old.rounds, untilTime = old.untilTime, totalRounds = old.totalRounds} or nil
-    local rounds = (old and old.rounds or 0) + 1
-    local totalRounds = (old and (old.totalRounds or old.rounds) or 0) + 1
-    accountLimits[key] = {rounds = rounds, totalRounds = totalRounds}
-    if rounds >= roundsBeforeCooldown then
-        accountLimits[key].untilTime = os.epoch("utc") + cooldownMillis
-    end
-    saveLimits()
-    return previous
+    local response = callLimits(limits.newRequest("reserve", account))
+    return response.ok and response.token or nil
 end
 
-local function undoReservedRound(account, previous)
-    accountLimits[tostring(account)] = previous
-    saveLimits()
+local function undoReservedRound(account, token)
+    callLimits(limits.newRequest("undo", account, {token = token}))
 end
 
-local function finishRound(account)
-    local entry = accountLimits[tostring(account)]
-    if entry and entry.rounds >= roundsBeforeCooldown then
-        entry.untilTime = os.epoch("utc") + cooldownMillis
-        saveLimits()
-    end
+local function finishRound(account, token)
+    callLimits(limits.newRequest("finish", account, {token = token}))
 end
 
 local function playSound(name)
@@ -181,7 +155,7 @@ local function bankRequest(message, expected)
     rednet.send(bankServer, message, "banking")
     local sender, response = rednet.receive("banking", responseTimeout)
     if sender ~= bankServer or type(response) ~= "table" or response[1] ~= expected then
-        return false, "No response from bank server."
+        return false, "No response from bank server.", "unknown"
     end
     return response[2], response[3]
 end
@@ -368,9 +342,9 @@ local function touchNumber(prompt, masked, allowExit, progress)
             or (#value > 0 and value or "-"), 5, colors.yellow)
         if progress then
             center("Card ID: " .. tostring(progress.card), 4, colors.white)
-            center("Games left: " .. tostring(progress.left), 6, colors.white)
-            if firstKeyRow > 7 then
-                center("Played: " .. tostring(progress.played), 7, colors.white)
+            center(tostring(roundsBeforeCooldown) .. "/" .. tostring(progress.left) .. " left", 6, colors.white)
+            if firstKeyRow > 8 then
+                center("Played: " .. tostring(progress.played), 8, colors.white)
             end
         end
 
@@ -516,12 +490,13 @@ end
 
 local function readBet(balance, account)
     while true do
-        local entry = accountLimits[tostring(account)]
-        local roundsLeft = math.max(0, roundsBeforeCooldown - (entry and entry.rounds or 0))
-        local played = entry and (entry.totalRounds or entry.rounds) or 0
+        local entry = getLimitStatus(account)
+        if entry.remaining > 0 then return nil end
+        local roundsLeft = math.max(0, roundsBeforeCooldown - entry.rounds)
+        local played = entry.totalRounds
         if not monitor then
             print("Card ID: " .. tostring(account) .. "  Games played: " .. played)
-            print("Games left before cooldown: " .. roundsLeft)
+            print(tostring(roundsBeforeCooldown) .. "/" .. roundsLeft .. " left before cooldown")
         end
         local progress = {card = account, played = played, left = roundsLeft}
         local input = readInput(monitor and "MAX BET: $5000" or "Max bet $5000 (or type exit):", false, true, progress)
@@ -630,10 +605,20 @@ local function playRound(account, pin, balance)
     local wager = readBet(balance, account)
     if wager == nil then return false, balance end
 
-    local previousLimit = reserveRound(account)
-    local success, result = withdraw(account, wager, pin)
+    local roundToken = reserveRound(account)
+    if not roundToken then
+        print("Cooldown active. Please reinsert card.")
+        sleep(2)
+        return false, balance
+    end
+    local success, result, bankStatus = withdraw(account, wager, pin)
     if not success then
-        undoReservedRound(account, previousLimit)
+        if bankStatus == "unknown" then
+            -- The bank may have processed the request despite the missing reply.
+            finishRound(account, roundToken)
+        else
+            undoReservedRound(account, roundToken)
+        end
         print("Bet withdrawal failed: " .. tostring(result))
         sleep(2)
         return true, balance
@@ -708,7 +693,7 @@ local function playRound(account, pin, balance)
             showMessage("Error: " .. tostring(depositResult), 2)
         end
     end
-    finishRound(account)
+    finishRound(account, roundToken)
     waitForTouchOrEnter()
     return true, balance
 end
@@ -717,33 +702,54 @@ if not peripheral.find("modem") then
     error("A modem is required to connect to the bank server.")
 end
 rednet.open(bankSide)
+-- Also open directly attached network modems, if the bank and the other
+-- blackjack computer use different links.
+for _, side in ipairs({"left", "right", "top", "bottom", "front", "back"}) do
+    if peripheral.getType(side) == "modem" and not rednet.isOpen(side) then
+        rednet.open(side)
+    end
+end
 math.randomseed(os.epoch("utc"))
 
-while true do
-    local account = waitForAccount()
-    if not account then break end
-    account = waitForCooldown(account)
-    if not account then break end
-    term.clear()
-    print("Bank account: " .. tostring(account))
-    local pin = readInput("PIN (5 digits):", true)
-    if not string.match(pin, "^%d%d%d%d%d$") then
-        print("The PIN must be exactly 5 digits.")
-        sleep(2)
-    else
-        local success, balance = getBalance(account, pin)
-        if success then
-            local keepPlaying = true
-            while keepPlaying do
-                local continueGame
-                continueGame, balance = playRound(account, pin, tonumber(balance) or 0)
-                keepPlaying = continueGame and balance > 0 and cooldownRemaining(account) == 0
-            end
-        else
-            print("Bank account unavailable: " .. tostring(balance))
+local function runGame()
+    if limitsRole == "client" then
+        -- Merge this computer's old local counters only once on the host.
+        callLimits(limits.importLocal())
+    end
+    while true do
+        local account = waitForAccount()
+        if not account then break end
+        account = waitForCooldown(account)
+        if not account then break end
+        term.clear()
+        print("Bank account: " .. tostring(account))
+        local pin = readInput("PIN (5 digits):", true)
+        if not string.match(pin, "^%d%d%d%d%d$") then
+            print("The PIN must be exactly 5 digits.")
             sleep(2)
+        else
+            local success, balance = getBalance(account, pin)
+            if success then
+                local keepPlaying = true
+                while keepPlaying do
+                    local continueGame
+                    continueGame, balance = playRound(account, pin, tonumber(balance) or 0)
+                    keepPlaying = continueGame and balance > 0 and cooldownRemaining(account) == 0
+                end
+            else
+                print("Bank account unavailable: " .. tostring(balance))
+                sleep(2)
+            end
         end
     end
+end
+
+if limitsRole == "host" then
+    limits.host()
+    parallel.waitForAny(runGame, limits.serve)
+    rednet.unhost("blackjack_solo_limits_v1")
+else
+    runGame()
 end
 
 os.pullEvent = originalPullEvent
