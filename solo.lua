@@ -7,6 +7,10 @@ local bankServer = 6829
 local monitorSide = "top"
 local responseTimeout = 5
 local adminPassword = "Filipp"
+local maxBet = 5000
+local roundsBeforeCooldown = 20
+local cooldownMillis = 20 * 60 * 1000
+local limitsFile = "/blackjack_solo_limits.dat"
 
 -- Handle Ctrl+T while keeping normal event filters intact.
 local originalPullEvent = os.pullEvent
@@ -94,6 +98,65 @@ end
 
 local cardImage = loadCardImage("card.nfp")
 local cardBackImage = loadCardImage("cardBack.nfp")
+
+-- Store limits on this computer under the bank floppy ID, not on the card.
+local accountLimits = {}
+if fs.exists(limitsFile) then
+    local file = fs.open(limitsFile, "r")
+    if not file then error("Cannot read the solo cooldown file.") end
+    local saved = file.readAll()
+    file.close()
+    local ok, data = pcall(textutils.unserialize, saved)
+    if not ok or type(data) ~= "table" then
+        error("Cannot read the solo cooldown data. Check " .. limitsFile)
+    end
+    accountLimits = data
+end
+
+local function saveLimits()
+    local file = fs.open(limitsFile, "w")
+    if not file then error("Cannot save the solo cooldown data.") end
+    file.write(textutils.serialize(accountLimits))
+    file.close()
+end
+
+local function cooldownRemaining(account)
+    local entry = accountLimits[tostring(account)]
+    if not entry or not entry.untilTime then return 0 end
+    local remaining = math.ceil((entry.untilTime - os.epoch("utc")) / 1000)
+    if remaining <= 0 then
+        accountLimits[tostring(account)] = nil
+        saveLimits()
+        return 0
+    end
+    return remaining
+end
+
+local function reserveRound(account)
+    local key = tostring(account)
+    local old = accountLimits[key]
+    local previous = old and {rounds = old.rounds, untilTime = old.untilTime} or nil
+    local rounds = (old and old.rounds or 0) + 1
+    accountLimits[key] = {rounds = rounds}
+    if rounds >= roundsBeforeCooldown then
+        accountLimits[key].untilTime = os.epoch("utc") + cooldownMillis
+    end
+    saveLimits()
+    return previous
+end
+
+local function undoReservedRound(account, previous)
+    accountLimits[tostring(account)] = previous
+    saveLimits()
+end
+
+local function finishRound(account)
+    local entry = accountLimits[tostring(account)]
+    if entry and entry.rounds >= roundsBeforeCooldown then
+        entry.untilTime = os.epoch("utc") + cooldownMillis
+        saveLimits()
+    end
+end
 
 local function playSound(name)
     local sound = sounds[name]
@@ -305,6 +368,8 @@ local function touchNumber(prompt, masked, allowExit, allInAmount)
             term.setCursorPos(allInLeft + 2, 7)
             term.write("ALL IN")
             term.setBackgroundColor(colors.green)
+        elseif allowExit and firstKeyRow > 7 then
+            center("ALL IN unavailable > $5000", 6, colors.white)
         end
 
         for row = 1, 4 do
@@ -459,14 +524,15 @@ local function readBet(balance)
         if not monitor then
             print("ALL IN: dealer may draw a winning card (15%).")
         end
-        local input = readInput(monitor and "Enter your bet:" or "Bet (or type allin / exit):", false, true, balance)
+        local allInAmount = balance <= maxBet and balance or nil
+        local input = readInput(monitor and "MAX BET: $5000" or "Max bet $5000 (or type allin / exit):", false, true, allInAmount)
         if input == nil then return nil end
         local amount = tonumber(input)
-        if amount and amount > 0 and amount < math.huge
+        if amount and amount > 0 and amount <= maxBet
             and (amount == math.floor(amount) or amount == balance) then
             return amount
         end
-        print("Enter a positive whole number.")
+        print("Enter a positive whole number up to $5000.")
         sleep(2)
     end
 end
@@ -491,9 +557,11 @@ local function waitForAccount()
         drawSmallCard(center + 1, 6, {rank = "K", suit = "\3"}, false, 5)
         centered("INSERT BANK CARD", 12, colors.yellow)
         centered("to join the table", 14)
+        centered("MAX BET: $5000", math.min(16, height - 2), colors.yellow)
         centered("Made by Aziankevvv", height - 1, colors.lightGray)
     else
         centered("Insert bank card", 6, colors.yellow)
+        centered("MAX BET: $5000", math.min(8, height), colors.yellow)
     end
     while true do
         adminPromptAllowed = true
@@ -510,13 +578,60 @@ local function waitForAccount()
     end
 end
 
+local function waitForCooldown(account)
+    local width, height = term.getSize()
+    local shown = nil
+    while true do
+        local remaining = cooldownRemaining(account)
+        if remaining <= 0 then return account end
+
+        if remaining ~= shown then
+            term.setBackgroundColor(colors.green)
+            term.setTextColor(colors.white)
+            term.clear()
+            local function centered(text, row, color)
+                if row > height then return end
+                term.setTextColor(color or colors.white)
+                term.setCursorPos(math.max(1, math.floor((width - #text) / 2) + 1), row)
+                term.write(text)
+            end
+            centered("BLACKJACK SOLO", 2, colors.yellow)
+            centered("COOLDOWN", 5, colors.yellow)
+            centered("20 rounds played", 7)
+            centered(string.format("Time left: %02d:%02d", math.floor(remaining / 60), remaining % 60), 9)
+            centered("Insert another bank card", 12)
+            centered("MAX BET: $5000", math.min(14, height), colors.yellow)
+            shown = remaining
+        end
+
+        local timer = os.startTimer(1)
+        adminPromptAllowed = true
+        local event, side = os.pullEvent()
+        adminPromptAllowed = false
+        os.cancelTimer(timer)
+        if event == "blackjack_admin_exit" then
+            return nil
+        elseif event == "disk" then
+            local otherAccount = disk.getID(side)
+            disk.eject(side)
+            if otherAccount then
+                account = otherAccount
+                shown = nil
+            end
+        end
+    end
+end
+
 local function playRound(account, pin, balance)
+    if cooldownRemaining(account) > 0 then return false, balance end
     local wager = readBet(balance)
     if wager == nil then return false, balance end
     local isAllIn = wager == balance
 
+    local previousLimit = reserveRound(account)
     local success, result = withdraw(account, wager, pin)
     if not success then
+        undoReservedRound(account, previousLimit)
         print("Bet withdrawal failed: " .. tostring(result))
         sleep(2)
         return true, balance
@@ -532,13 +647,13 @@ local function playRound(account, pin, balance)
 
     while total(playerHand) < 21 do
         showTable(playerHand, dealerHand, true, wager, balance)
-        local canDouble = #playerHand == 2 and balance >= wager
+        local canDouble = #playerHand == 2 and balance >= wager and wager * 2 <= maxBet
         local choice = chooseAction(canDouble)
         if choice == "h" then
             draw(deck, playerHand)
         elseif choice == "s" then
             break
-        elseif choice == "d" and #playerHand == 2 and balance >= wager then
+        elseif choice == "d" and canDouble then
             local doubleOK, doubleResult = withdraw(account, wager, pin)
             if doubleOK then
                 balance = balance - wager
@@ -609,6 +724,7 @@ local function playRound(account, pin, balance)
             showMessage("Error: " .. tostring(depositResult), 2)
         end
     end
+    finishRound(account)
     waitForTouchOrEnter()
     return true, balance
 end
@@ -621,6 +737,8 @@ math.randomseed(os.epoch("utc"))
 
 while true do
     local account = waitForAccount()
+    if not account then break end
+    account = waitForCooldown(account)
     if not account then break end
     term.clear()
     print("Bank account: " .. tostring(account))
@@ -635,7 +753,7 @@ while true do
             while keepPlaying do
                 local continueGame
                 continueGame, balance = playRound(account, pin, tonumber(balance) or 0)
-                keepPlaying = continueGame and balance > 0
+                keepPlaying = continueGame and balance > 0 and cooldownRemaining(account) == 0
             end
         else
             print("Bank account unavailable: " .. tostring(balance))
