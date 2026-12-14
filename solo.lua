@@ -344,7 +344,7 @@ local function touchNumber(prompt, masked, allowExit, progress)
             center("Card ID: " .. tostring(progress.card), 4, colors.white)
             center(tostring(roundsBeforeCooldown) .. "/" .. tostring(progress.left) .. " left", 6, colors.white)
             if firstKeyRow > 8 then
-                center("Played: " .. tostring(progress.played), 8, colors.white)
+                center("Total played: " .. tostring(progress.played), 8, colors.white)
             end
         end
 
@@ -495,7 +495,7 @@ local function readBet(balance, account)
         local roundsLeft = math.max(0, roundsBeforeCooldown - entry.rounds)
         local played = entry.totalRounds
         if not monitor then
-            print("Card ID: " .. tostring(account) .. "  Games played: " .. played)
+            print("Card ID: " .. tostring(account) .. "  Total played: " .. played)
             print(tostring(roundsBeforeCooldown) .. "/" .. roundsLeft .. " left before cooldown")
         end
         local progress = {card = account, played = played, left = roundsLeft}
